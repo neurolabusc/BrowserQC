@@ -25,7 +25,7 @@ Single-page app, no framework. [src/main.ts](src/main.ts) is the whole UI contro
 
 - **NiiVue** (`@niivue/niivue`, WebGPU) — renders volumes. Constructed eagerly, but `attachTo('gl1')` is deferred to `init()` behind a guard: `init()` checks `navigator.gpu` *and* try/catches `attachNiiVue()`, so every WebGPU-unavailable path (no adapter, device-creation failure, blocklisted GPU) shows a friendly message instead of an unhandled rejection.
 - **brainchop** (vendored tfjs engine in [src/brainchop/](src/brainchop/)) — the deep-learning parcellation. See "Segmentation".
-- **niimath** (BSD build, vendored as local source in [src/niimath/](src/niimath/)) — used only for the QC metrics (`--qc`) in a WASM worker. See "niimath (the QC build)".
+- **niimath** (`@niivue/niimath`, BSD build) — the QC metrics (`--qc`) + the air-mask chain, in a WASM worker. See "niimath (the QC + air engine)".
 - **dcm2niix** ([src/dcm2niix/](src/dcm2niix/)) — converts dropped DICOM folders to NIfTI; drop traversal uses `webkitGetAsEntry()` and stamps `_webkitRelativePath` so dcm2niix groups by series.
 
 **Auto-run flow.** Every image (the bundled default at startup, a dropped NIfTI, or a picked dcm2niix series) is passed to `runSegment(file)`, which is the whole pipeline: display it → conform → segment → back-project → overlay → QC. See "Segmentation" + "QC".
@@ -67,11 +67,11 @@ After the overlay is displayed, [src/main.ts](src/main.ts) `computeQc` runs niim
 
 CLI reference the WASM call mirrors: `niimath --qc <t1> --seg <seg> --csf 3,4,11,12 --wm 1,5 [--erode 0|1] [--out qc.tsv]` ([qc.c](../niimath/src/qc.c)). niimath's TSV names its air-free CNR `cnr_noair`; the air step (below) computes a real `cnr` that supersedes it (the panel falls back to `cnr_noair` if the air step was skipped).
 
-## niimath (the QC build)
+## niimath (the QC + air engine)
 
-niimath is used **only for `--qc`**. It's a BSD-2 build vendored as local source (not an npm dependency) because `--qc` (and `-conform`) are newer than the npm release. The artifacts live in [src/niimath/](src/niimath/): the esbuild wrapper (`index.js`), the WASM worker (`worker.js`), the Emscripten glue + binary (`niimath.js` + `niimath.wasm`), plus `.d.ts`/`niimathOperators.json`. `main.ts` imports `{ Niimath } from './niimath'` — there is **no** `@niivue/niimath` dependency. Provenance + rebuild recipe: [src/niimath/README.md](src/niimath/README.md). **Delete `src/niimath/` and depend on `@niivue/niimath` once a release ships `--qc`.**
+niimath drives `--qc` **and** the air-mask chain (`-ras`/`-allineate -savemat`/`-otsu`/`-edt`). It's the npm package **`@niivue/niimath` (^1.3.3)** — `main.ts` imports `{ Niimath } from '@niivue/niimath'`. (It was vendored under `src/niimath/` while `--qc`/`-allineate` were newer than any release; 1.3.3 ships them, so the local copy was dropped.) We reach the wrapper's **private `worker` field** for the raw-post trick (see "QC"); that field name + the worker message protocol (`{blob,extraFiles,cmd,outName}` → `blob`/`ready`/`error`) are load-bearing — re-verify on any bump.
 
-Because niimath is plain app source (not a node_module), Vite/Rollup emit its `new Worker(new URL('./worker.js', import.meta.url))` worker + `new URL('niimath.wasm', import.meta.url)` binary as hashed assets in both dev and build — so it needs **no `optimizeDeps.exclude`** entry (that was only for the prebundled node_module; `@niivue/dcm2niix` still needs it).
+Like `@niivue/dcm2niix`, it's in `optimizeDeps.exclude` ([vite.config.ts](vite.config.ts)) because Vite's dev prebundler can't resolve its `new Worker(new URL('./worker.js', import.meta.url))` + WASM under `.vite/deps` — exclude keeps the worker a standalone module whose runtime URL resolves. (Production `vite build` uses Rollup and handles it either way.)
 
 ## Deploy
 

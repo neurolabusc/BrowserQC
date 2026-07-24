@@ -11,13 +11,17 @@
 // Usage:  npm run build && npm run test:e2e
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..')
 const PORT = 4173
-const URL = `http://localhost:${PORT}/BrowserQC/`
+// Read the deploy base from vite.config so this works whether the site is served at a
+// /repo/ project-page subpath or at a custom-domain root (base: '/').
+const base = readFileSync(join(root, 'vite.config.ts'), 'utf8').match(/base:\s*'([^']*)'/)?.[1] ?? '/'
+const URL = `http://localhost:${PORT}${base}`
 
 // --- boot vite preview ---
 // detached so the child is its own process-group leader; killing -pid then reaps

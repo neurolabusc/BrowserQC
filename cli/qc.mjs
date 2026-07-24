@@ -20,10 +20,14 @@
 import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { readFile, writeFile, access } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// Deploy base from vite.config, so the CLI targets the right path whether the app is
+// served at a /repo/ subpath or a custom-domain root (base: '/').
+const BASE = readFileSync(join(ROOT, 'vite.config.ts'), 'utf8').match(/base:\s*'([^']*)'/)?.[1] ?? '/'
 const log = (m) => process.stderr.write(`${m}\n`)
 
 function parseArgs(argv) {
@@ -57,7 +61,7 @@ try {
 }
 
 const inputBytes = await readFile(args.in)
-const URL_BASE = `http://localhost:${args.port}/BrowserQC/`
+const URL_BASE = `http://localhost:${args.port}${BASE}`
 
 // --- boot vite preview on the production build --------------------------
 // detached so we can kill the whole process group (vite + esbuild children).

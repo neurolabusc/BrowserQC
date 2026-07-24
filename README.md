@@ -55,7 +55,7 @@ Requires a browser with WebGPU (recent desktop Chrome, Edge, or Safari).
 
 ## License
 
-**BSD-2-Clause.** niimath is vendored as local source under [src/niimath/](src/niimath/) (its `--qc` metrics and `-conform` are newer than the current npm release); this goes away once niimath republishes to npm. The brainchop tfjs inference engine is vendored under [src/brainchop/](src/brainchop/).
+**BSD-2-Clause.** niimath comes from the [`@niivue/niimath`](https://www.npmjs.com/package/@niivue/niimath) npm package (BSD-2). The brainchop tfjs inference engine is vendored under [src/brainchop/](src/brainchop/).
 
 ## Links
 

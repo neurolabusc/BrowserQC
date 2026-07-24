@@ -16,7 +16,7 @@ import NiiVueGPU, {
   SLICE_TYPE,
 } from '@niivue/niivue'
 import { runDcm2niix, traverseDataTransferItems } from './dcm2niix/index'
-import { Niimath } from './niimath'
+import { Niimath } from '@niivue/niimath'
 import { CSF_LABELS, WM_LABELS, bindSidecar, buildQcReport, parseQcTsv, renderQc } from './qc'
 import type { QcReport } from './qc'
 
@@ -109,7 +109,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
 }
 
 // The vendored niimath wrapper exposes no public accessor for its Web Worker, so we
-// reach the private field (verified named `worker`, src/niimath/index.js) for the raw
+// reach the private field (verified named `worker`, @niivue/niimath core) for the raw
 // --qc post, worker recovery, and teardown. Centralised here so a wrapper rename
 // fails in ONE place — ensureNiimath() asserts the handle is real after init(), so a
 // bump fails loudly at the seam instead of silently disabling QC + leaking the worker.
