@@ -70,6 +70,7 @@ async function attachNiiVue(): Promise<void> {
   nv.sliceType = SLICE_TYPE.MULTIPLANAR
   nv.showRender = SHOW_RENDER.ALWAYS
   nv.crosshairGap = 5
+  nv.meshXRay = 0.05 // let the crosshairs show through the volume in the render view
   nv.isLegendVisible = false
   ctx = nv.createExtensionContext()
   ctx.on('locationChange', (e) => {
