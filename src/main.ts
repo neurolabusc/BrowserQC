@@ -92,11 +92,11 @@ niimath.setOutputDataType('input')
 const listeners = new AbortController()
 const ac = { signal: listeners.signal }
 
-// Bound worker-backed steps (segmentation, niimath init + run). A worker that spawns but
-// never posts back (no message, no onerror) never settles its promise, so the
-// single-flight `pending` chain never advances and the app wedges (spinner stuck)
-// until reload. A timeout rejects instead so the queue moves on. Generous — these
-// finish in seconds; this only fires on a genuine stall.
+// Bound every long WASM/WebGPU step (brainchop segmentation — a main-thread WebGPU
+// call — plus niimath init + run in its worker). If one never settles (a hung worker,
+// a lost GPU device), the single-flight `pending` chain never advances and the app
+// wedges (spinner stuck) until reload. A timeout rejects instead so the queue moves
+// on. Generous — these finish in seconds; this only fires on a genuine stall.
 const WORKER_TIMEOUT_MS = 60_000
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -377,6 +377,7 @@ async function runSegment(file: File): Promise<void> {
 
     setStatus('Segmenting (Subcortical + GWM)… first run downloads the model')
     const { segment } = await import('./brainchop/index.js')
+    if (isCleanedUp) return // teardown may have run during the dynamic import
     // Segment the bytes NiiVue is DISPLAYING, not the dropped file. NiiVue may
     // reorient on load, and the module returns labels on whatever grid it was
     // given — so this is what keeps the pair geometry-identical for `--qc`,
@@ -392,6 +393,10 @@ async function runSegment(file: File): Promise<void> {
         // .wasm through its own import.meta.url, so the pair must stay adjacent
         // and unhashed. scripts/sync-brainchop.mjs refreshes both.
         assetPath: `${import.meta.env.BASE_URL}brainchop/`,
+        // Bound the module on the SAME clock as our withTimeout (its own default is
+        // 120 s). On a GPU-loss stall both fire together, so the abandoned run tears
+        // itself down instead of holding a GPUDevice while a new drop starts a second.
+        timeoutMs: WORKER_TIMEOUT_MS,
         onLog: (l) => console.debug('brainchop:', l),
       }),
       WORKER_TIMEOUT_MS,
