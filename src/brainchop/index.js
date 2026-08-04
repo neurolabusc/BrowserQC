@@ -127,6 +127,7 @@ function checkWebgl2Support() {
     if (!allocates)
       reasons.push(`this device could not allocate even one ${MiB2(ACTIVATION_BYTES / 4)} activation plane; a run needs ${MiB2(GL_ACTIVATION_BYTES)} of them`);
   }
+  gl.getExtension("WEBGL_lose_context")?.loseContext();
   return {
     supported: reasons.length === 0,
     reasons,
@@ -137,6 +138,9 @@ function checkWebgl2Support() {
     maxTextureSize: maxTexture,
     allocates
   };
+}
+function releaseGlContext(gl) {
+  gl.getExtension("WEBGL_lose_context")?.loseContext();
 }
 function acquireGlContext() {
   const gl = newContext();
@@ -271,7 +275,9 @@ async function run(request) {
       "/in.nii"
     ]);
   } catch (e) {
-    if (!(e && typeof e.status === "number")) {
+    if (e && typeof e.status === "number") {
+      settle(e.status);
+    } else {
       record(`threw: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
       settle(-1);
     }
@@ -289,6 +295,12 @@ async function run(request) {
     })
   ]).finally(() => clearTimeout(timer));
   const elapsedMs = performance.now() - started;
+  if (request.backend === "webgl2" && request.glContext?.isContextLost())
+    throw new BrainchopError(
+      "inference-failed",
+      `the WebGL2 context was lost while running ${request.model}; the GPU or its driver reset. Any output from this run is meaningless.`,
+      log
+    );
   if (code !== 0)
     throw new BrainchopError(
       "inference-failed",
@@ -438,15 +450,21 @@ async function runInWorker(input, options) {
   }
 }
 async function acquire(options) {
-  if (options.device) return { backend: "webgpu", device: options.device };
-  if (options.glContext) return { backend: "webgl2", glContext: options.glContext };
+  if (options.device)
+    return { backend: "webgpu", device: options.device, ownsContext: false };
+  if (options.glContext)
+    return { backend: "webgl2", glContext: options.glContext, ownsContext: false };
   const want = options.backend ?? "auto";
-  if (want === "webgpu") return { backend: "webgpu", device: await acquireDevice() };
-  if (want === "webgl2") return { backend: "webgl2", glContext: acquireGlContext() };
+  if (want === "webgpu")
+    return { backend: "webgpu", device: await acquireDevice(), ownsContext: false };
+  if (want === "webgl2")
+    return { backend: "webgl2", glContext: acquireGlContext(), ownsContext: true };
   const gpu = await checkSupport();
-  if (gpu.supported) return { backend: "webgpu", device: await acquireDevice() };
+  if (gpu.supported)
+    return { backend: "webgpu", device: await acquireDevice(), ownsContext: false };
   const gl = checkWebgl2Support();
-  if (gl.supported) return { backend: "webgl2", glContext: acquireGlContext() };
+  if (gl.supported)
+    return { backend: "webgl2", glContext: acquireGlContext(), ownsContext: true };
   throw new BrainchopError(
     "no-webgpu",
     `neither backend can run here.
@@ -478,19 +496,24 @@ async function segment(input, options) {
   const compressed = isGzip(raw);
   const bytes = compressed ? await gunzip(raw) : raw;
   const wantGzip = options.gzipOutput ?? compressed;
-  const { backend, device, glContext } = await acquire(options);
-  const result = await run({
-    model: options.model,
-    backend,
-    device,
-    glContext,
-    input: bytes,
-    args,
-    extraOutputs: maskPath ? [maskPath] : [],
-    assetPath: options.assetPath,
-    timeoutMs: options.timeoutMs,
-    onLog: options.onLog
-  });
+  const { backend, device, glContext, ownsContext } = await acquire(options);
+  let result;
+  try {
+    result = await run({
+      model: options.model,
+      backend,
+      device,
+      glContext,
+      input: bytes,
+      args,
+      extraOutputs: maskPath ? [maskPath] : [],
+      assetPath: options.assetPath,
+      timeoutMs: options.timeoutMs,
+      onLog: options.onLog
+    });
+  } finally {
+    if (ownsContext && glContext) releaseGlContext(glContext);
+  }
   const pack = async (data) => {
     const out = wantGzip ? await gzip(data) : data;
     return out.slice().buffer;
@@ -515,6 +538,7 @@ export {
   checkSupport,
   checkWebgl2Support,
   listModels,
+  releaseGlContext,
   segment
 };
 //# sourceMappingURL=index.js.map

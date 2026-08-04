@@ -105,8 +105,16 @@ export interface SegmentOptions {
     /**
      * Abort if inference has not finished within this many ms (default 120000).
      *
-     * WebGPU only. The WebGL2 module is synchronous, so nothing can observe a
-     * timer while it runs; this is ignored there rather than silently ineffective.
+     * Effective everywhere EXCEPT in-thread WebGL2:
+     *
+     *   in-thread webgpu   yes -- ASYNCIFY yields, so a timer can fire
+     *   in-thread webgl2   NO  -- the module is synchronous and holds the thread
+     *   worker, either     yes, and it is a REAL cancellation: the worker is
+     *                      terminated, which stops the work rather than merely
+     *                      giving up on waiting for it
+     *
+     * An earlier version of this note said "WebGPU only", which was wrong for
+     * `worker: true` -- the case the package recommends and its own consumer uses.
      */
     timeoutMs?: number;
     /** Receives the module's stdout/stderr lines as they are produced. */

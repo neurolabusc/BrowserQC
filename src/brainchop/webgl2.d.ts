@@ -24,6 +24,12 @@ export interface Webgl2Report {
  */
 export declare function checkWebgl2Support(): Webgl2Report;
 /**
+ * Release a context this package created.
+ *
+ * Not called for a caller-supplied `glContext`: that one is theirs.
+ */
+export declare function releaseGlContext(gl: WebGL2RenderingContext): void;
+/**
  * Acquire a context sized for the model, or refuse and say what was short.
  *
  * The returned context has EXT_color_buffer_float already enabled. That matters:

@@ -3,7 +3,7 @@ export { BrainchopError } from './error.js';
 export type { BrainchopErrorCode } from './error.js';
 export { checkSupport, acquireDevice, ACTIVATION_BYTES } from './device.js';
 export type { DeviceReport } from './device.js';
-export { checkWebgl2Support, acquireGlContext, GL_ACTIVATION_BYTES, } from './webgl2.js';
+export { checkWebgl2Support, acquireGlContext, releaseGlContext, GL_ACTIVATION_BYTES, } from './webgl2.js';
 export type { Webgl2Report } from './webgl2.js';
 export type { Backend, ModelName, ModelInfo, ModelCapabilities, SegmentOptions, SegmentResult, } from './types.js';
 /**
