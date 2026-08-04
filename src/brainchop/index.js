@@ -74,6 +74,91 @@ async function acquireDevice() {
   });
 }
 
+// src/webgl2.ts
+var GL_ACTIVATION_BYTES = ACTIVATION_BYTES * 2;
+var DIM = 256;
+var LABEL_W = 2048;
+var MiB2 = (n) => `${Math.round(n / (1024 * 1024))} MiB`;
+function newContext() {
+  const canvas = typeof OffscreenCanvas !== "undefined" && typeof document === "undefined" ? new OffscreenCanvas(1, 1) : typeof document !== "undefined" ? document.createElement("canvas") : null;
+  if (!canvas) return null;
+  return canvas.getContext("webgl2", {
+    alpha: false,
+    depth: false,
+    stencil: false,
+    antialias: false,
+    preserveDrawingBuffer: false,
+    powerPreference: "high-performance"
+  });
+}
+function checkWebgl2Support() {
+  const gl = newContext();
+  if (!gl)
+    return {
+      supported: false,
+      reasons: ["a webgl2 context could not be created; this browser is either too old or has WebGL disabled or blocklisted"]
+    };
+  const reasons = [];
+  const debug = gl.getExtension("WEBGL_debug_renderer_info");
+  const renderer = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  const float = gl.getExtension("EXT_color_buffer_float");
+  if (!float)
+    reasons.push("this device lacks EXT_color_buffer_float, which the kernels require in order to render into float textures");
+  const max3d = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+  const drawBuffers = gl.getParameter(gl.MAX_DRAW_BUFFERS);
+  const attachments = gl.getParameter(gl.MAX_COLOR_ATTACHMENTS);
+  const maxTexture = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+  if (max3d < DIM)
+    reasons.push(`MAX_3D_TEXTURE_SIZE is ${max3d}, but the model needs ${DIM}`);
+  if (drawBuffers < 4 || attachments < 4)
+    reasons.push(`this device allows ${drawBuffers} draw buffers and ${attachments} colour attachments, but the model writes 4 at once`);
+  if (maxTexture < LABEL_W || viewport[0] < LABEL_W || viewport[1] < LABEL_W)
+    reasons.push(`MAX_TEXTURE_SIZE is ${maxTexture} and MAX_VIEWPORT_DIMS ${viewport[0]}x${viewport[1]}, but the label texture is ${LABEL_W}x${LABEL_W}`);
+  let allocates;
+  if (float && max3d >= DIM) {
+    while (gl.getError() !== gl.NO_ERROR) {
+    }
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA16F, DIM, DIM, DIM);
+    allocates = gl.getError() === gl.NO_ERROR && !gl.isContextLost();
+    gl.deleteTexture(tex);
+    if (!allocates)
+      reasons.push(`this device could not allocate even one ${MiB2(ACTIVATION_BYTES / 4)} activation plane; a run needs ${MiB2(GL_ACTIVATION_BYTES)} of them`);
+  }
+  return {
+    supported: reasons.length === 0,
+    reasons,
+    renderer,
+    max3dTextureSize: max3d,
+    maxDrawBuffers: drawBuffers,
+    maxColorAttachments: attachments,
+    maxTextureSize: maxTexture,
+    allocates
+  };
+}
+function acquireGlContext() {
+  const gl = newContext();
+  if (!gl)
+    throw new BrainchopError(
+      "no-webgpu",
+      "a webgl2 context could not be created; this browser is either too old or has WebGL disabled or blocklisted"
+    );
+  if (!gl.getExtension("EXT_color_buffer_float"))
+    throw new BrainchopError(
+      "no-f16",
+      "this device lacks EXT_color_buffer_float, which the segmentation kernels require in order to render into float textures"
+    );
+  const max3d = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+  if (max3d < DIM)
+    throw new BrainchopError(
+      "device-too-small",
+      `this device allows 3D textures up to ${max3d}, but the model needs ${DIM}`
+    );
+  return gl;
+}
+
 // src/gzip.ts
 var GZIP_MAGIC = [31, 139];
 function isGzip(bytes) {
@@ -104,15 +189,22 @@ async function gzip(bytes) {
 // src/run.ts
 var DEFAULT_TIMEOUT_MS = 12e4;
 var MODULE_FILE = {
-  mindgrab: "./brainchop-mindgrab-gpu.js",
-  "16chan18cls": "./brainchop-16chan18cls-gpu.js"
+  webgpu: {
+    mindgrab: "./brainchop-mindgrab-gpu.js",
+    "16chan18cls": "./brainchop-16chan18cls-gpu.js"
+  },
+  webgl2: {
+    mindgrab: "./brainchop-mindgrab-gl.js",
+    "16chan18cls": "./brainchop-16chan18cls-gl.js"
+  }
 };
 var factories = /* @__PURE__ */ new Map();
-function moduleUrl(model, assetPath) {
-  if (!assetPath) return new URL(MODULE_FILE[model], import.meta.url).href;
+function moduleUrl(backend, model, assetPath) {
+  const file = MODULE_FILE[backend][model];
+  if (!assetPath) return new URL(file, import.meta.url).href;
   const base = assetPath.endsWith("/") ? assetPath : `${assetPath}/`;
   const here = typeof location !== "undefined" ? location.href : "file:///";
-  const url = new URL(`${base}${MODULE_FILE[model].replace("./", "")}`, here);
+  const url = new URL(`${base}${file.replace("./", "")}`, here);
   if (typeof location !== "undefined" && url.origin !== location.origin)
     throw new BrainchopError(
       "unsupported-option",
@@ -120,8 +212,8 @@ function moduleUrl(model, assetPath) {
     );
   return url.href;
 }
-function loadFactory(model, assetPath) {
-  const url = moduleUrl(model, assetPath);
+function loadFactory(backend, model, assetPath) {
+  const url = moduleUrl(backend, model, assetPath);
   let pending = factories.get(url);
   if (!pending) {
     pending = import(
@@ -133,7 +225,7 @@ function loadFactory(model, assetPath) {
   return pending;
 }
 async function run(request) {
-  const factory = await loadFactory(request.model, request.assetPath);
+  const factory = await loadFactory(request.backend, request.model, request.assetPath);
   const log = [];
   const record = (line) => {
     log.push(line);
@@ -143,20 +235,41 @@ async function run(request) {
   const exited = new Promise((resolve) => {
     settle = resolve;
   });
-  const module = await factory({
+  const config = {
     noInitialRun: true,
     // bc_cli_parse takes the program name from argv[0]; without this the module
     // would identify itself as whatever host script loaded it.
     thisProgram: `brainchop-${request.model}`,
-    preinitializedWebGPUDevice: request.device,
     print: record,
     printErr: record,
     onExit: (code2) => settle(code2)
-  });
+  };
+  if (request.backend === "webgpu") {
+    config.preinitializedWebGPUDevice = request.device;
+  } else {
+    config.preinitializedWebGLContext = request.glContext;
+  }
+  const module = await factory(config);
+  if (request.backend === "webgl2") {
+    if (!module.specialHTMLTargets)
+      throw new BrainchopError(
+        "inference-failed",
+        "this WebGL2 module was built without specialHTMLTargets exported; rebuild it with the flags in src/Makefile",
+        log
+      );
+    module.specialHTMLTargets["#brainchop-webgl2"] = request.glContext.canvas;
+  }
   module.FS.writeFile("/in.nii", request.input);
   const started = performance.now();
   try {
-    module.callMain([...request.args, "-backend", "webgpu", "-o", "/out.nii", "/in.nii"]);
+    module.callMain([
+      ...request.args,
+      "-backend",
+      request.backend,
+      "-o",
+      "/out.nii",
+      "/in.nii"
+    ]);
   } catch (e) {
     if (!(e && typeof e.status === "number")) {
       record(`threw: ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
@@ -165,7 +278,7 @@ async function run(request) {
   }
   let timer;
   const limit = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const code = await Promise.race([
+  const code = request.backend === "webgl2" ? await exited : await Promise.race([
     exited,
     new Promise((_, reject2) => {
       timer = setTimeout(() => reject2(new BrainchopError(
@@ -268,18 +381,109 @@ function buildArgs(options) {
   }
   return { args, maskPath };
 }
+function workerUrl(assetPath) {
+  if (!assetPath) return new URL("./worker.js", import.meta.url).href;
+  const base = assetPath.endsWith("/") ? assetPath : `${assetPath}/`;
+  const here = typeof location !== "undefined" ? location.href : "file:///";
+  const url = new URL(`${base}worker.js`, here);
+  if (typeof location !== "undefined" && url.origin !== location.origin)
+    throw new BrainchopError(
+      "unsupported-option",
+      `assetPath must be same-origin; ${url.origin} is not ${location.origin}`
+    );
+  return url.href;
+}
+async function runInWorker(input, options) {
+  if (typeof Worker === "undefined")
+    throw new BrainchopError(
+      "unsupported-option",
+      "this environment has no Worker; run with worker: false"
+    );
+  const worker = new Worker(workerUrl(options.assetPath), { type: "module" });
+  const { device, glContext, onLog, worker: _w, ...rest } = options;
+  let timer;
+  try {
+    return await new Promise((resolve, reject2) => {
+      worker.onmessage = (event) => {
+        const message = event.data;
+        if (message.type === "log") {
+          onLog?.(message.line);
+          return;
+        }
+        if (message.type === "done") {
+          resolve({
+            image: message.image,
+            mask: message.mask,
+            elapsedMs: message.elapsedMs,
+            backend: message.backend
+          });
+          return;
+        }
+        reject2(new BrainchopError(message.code, message.message, message.log));
+      };
+      worker.onerror = (event) => reject2(new BrainchopError(
+        "inference-failed",
+        `the segmentation worker failed to start or threw: ${event.message ?? "unknown"}`
+      ));
+      const limit = options.timeoutMs ?? 12e4;
+      timer = setTimeout(() => reject2(new BrainchopError(
+        "inference-failed",
+        `the segmentation did not finish within ${limit} ms`
+      )), limit);
+      worker.postMessage({ input, options: rest });
+    });
+  } finally {
+    clearTimeout(timer);
+    worker.terminate();
+  }
+}
+async function acquire(options) {
+  if (options.device) return { backend: "webgpu", device: options.device };
+  if (options.glContext) return { backend: "webgl2", glContext: options.glContext };
+  const want = options.backend ?? "auto";
+  if (want === "webgpu") return { backend: "webgpu", device: await acquireDevice() };
+  if (want === "webgl2") return { backend: "webgl2", glContext: acquireGlContext() };
+  const gpu = await checkSupport();
+  if (gpu.supported) return { backend: "webgpu", device: await acquireDevice() };
+  const gl = checkWebgl2Support();
+  if (gl.supported) return { backend: "webgl2", glContext: acquireGlContext() };
+  throw new BrainchopError(
+    "no-webgpu",
+    `neither backend can run here.
+  WebGPU: ${gpu.reasons.join("; ")}
+  WebGL2: ${gl.reasons.join("; ")}`
+  );
+}
 async function segment(input, options) {
   const raw = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
   if (raw.byteLength === 0)
     throw new BrainchopError("bad-input", "the input is empty");
   const { args, maskPath } = buildArgs(options);
+  if (options.worker && (options.device || options.glContext))
+    throw new BrainchopError(
+      "unsupported-option",
+      "worker cannot be combined with device or glContext: a GPUDevice and a WebGL2RenderingContext belong to the thread that created them and cannot cross into a worker"
+    );
+  if (options.worker) {
+    const out = await runInWorker(raw, options);
+    const result2 = {
+      image: out.image,
+      elapsedMs: out.elapsedMs,
+      backend: out.backend,
+      ranInWorker: true
+    };
+    if (out.mask) result2.mask = out.mask;
+    return result2;
+  }
   const compressed = isGzip(raw);
   const bytes = compressed ? await gunzip(raw) : raw;
   const wantGzip = options.gzipOutput ?? compressed;
-  const device = options.device ?? await acquireDevice();
+  const { backend, device, glContext } = await acquire(options);
   const result = await run({
     model: options.model,
+    backend,
     device,
+    glContext,
     input: bytes,
     args,
     extraOutputs: maskPath ? [maskPath] : [],
@@ -293,7 +497,9 @@ async function segment(input, options) {
   };
   const segmented = {
     image: await pack(result.image),
-    elapsedMs: result.elapsedMs
+    elapsedMs: result.elapsedMs,
+    backend,
+    ranInWorker: false
   };
   const mask = maskPath ? result.extras.get(maskPath) : void 0;
   if (mask) segmented.mask = await pack(mask);
@@ -302,9 +508,12 @@ async function segment(input, options) {
 export {
   ACTIVATION_BYTES,
   BrainchopError,
+  GL_ACTIVATION_BYTES,
   MODELS,
   acquireDevice,
+  acquireGlContext,
   checkSupport,
+  checkWebgl2Support,
   listModels,
   segment
 };
