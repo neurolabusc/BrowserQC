@@ -6,9 +6,9 @@ Live demo: deploys as a GitHub Project Page at `https://<org>.github.io/BrowserQ
 
 ## How it works
 
-Everything runs in WebAssembly + WebGPU on your machine, so your images are never shared with the cloud. When an image loads (on startup and on every drag-and-drop):
+Everything runs in WebAssembly + WebGPU (WebGL2 fallback) on your machine, so your images are never shared with the cloud. When an image loads (on startup and on every drag-and-drop):
 
-1. **Segment** — the vendored [`@niivue/brainchop`](https://github.com/neuroneural/brainchopC) runs the [brainchop](https://github.com/neuroneural/brainchop) `model16chan18cls` ("Subcortical + GWM") model on WebGPU, parcellating the brain into 17 gray/white-matter and subcortical regions. Conform (256³ 1 mm), inference and back-projection to the native grid all happen inside the WebAssembly module.
+1. **Segment** — [`@brainchop/mindgrab`](https://www.npmjs.com/package/@brainchop/mindgrab) runs the [brainchop](https://github.com/neuroneural/brainchop) `model16chan18cls` ("Subcortical + GWM") model, parcellating the brain into 17 gray/white-matter and subcortical regions. Conform (256³ 1 mm), inference and back-projection to the native grid all happen inside the WebAssembly module — on WebGPU where available, WebGL2 otherwise (so no WebGPU is required).
 2. **Back-project** — the labels are resliced onto the native input grid and drawn as a colour overlay on the original scan (adjust with the **Opacity** slider).
 4. **Quality control** — [niimath](https://github.com/rordenlab/niimath) computes MRIQC-style anatomical image-quality metrics from the scan and its segmentation, shown in the side panel:
    - **CJV** — coefficient of joint variation (noise + intensity non-uniformity); lower is better
@@ -28,10 +28,11 @@ Metric names and definitions follow [MRIQC](https://mriqc.readthedocs.io/en/late
 
 ## Develop
 
-The segmentation engine is **vendored** (`src/brainchop/`, `public/brainchop/`)
-and committed, so a plain clone builds with no other checkout. To pick up a new
-build of it: `cd ../brainchopC/js && npm install && npm run build`, then
-`npm run syncBrainchop` here, and commit what changes.
+The segmentation engine is the [`@brainchop/mindgrab`](https://www.npmjs.com/package/@brainchop/mindgrab)
+npm package. Its wasm modules can't be bundled (each glue file finds its own
+`.wasm` by a runtime URL), so `scripts/copy-brainchop.mjs` stages them into
+`public/brainchop/` (gitignored) before every `dev`/`build` — a plain
+`npm install` is all it needs.
 
 
 Requires **Node ≥ 22** (`npm run test:unit` imports the TypeScript sources directly via Node's type stripping).
@@ -60,7 +61,7 @@ Requires a browser with WebGPU (recent desktop Chrome, Edge, or Safari).
 
 ## License
 
-**BSD-2-Clause.** niimath comes from the [`@niivue/niimath`](https://www.npmjs.com/package/@niivue/niimath) npm package (BSD-2). Segmentation comes from the vendored [`@niivue/brainchop`](https://github.com/neuroneural/brainchopC) package (BSD-2), a C11 MeshNet reimplementation compiled to WebAssembly + WGSL.
+**BSD-2-Clause.** niimath comes from the [`@niivue/niimath`](https://www.npmjs.com/package/@niivue/niimath) npm package (BSD-2). Segmentation comes from the [`@brainchop/mindgrab`](https://www.npmjs.com/package/@brainchop/mindgrab) npm package (BSD-2), a C11 MeshNet reimplementation compiled to WebAssembly + WGSL.
 
 ## Links
 

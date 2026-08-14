@@ -23,8 +23,8 @@ The linter is just `tsc`; "validate before commit" = typecheck + unit + build + 
 
 Single-page app, no framework. [src/main.ts](src/main.ts) is the whole UI controller. There are no toolbar controls — the only UI is the canvas, the right-side QC panel (Opacity slider, Air-mask checkbox, Save button, About button), and the drag-drop / DICOM-picker. It wires four subsystems:
 
-- **NiiVue** (`@niivue/niivue`, WebGPU) — renders volumes. Constructed eagerly, but `attachTo('gl1')` is deferred to `init()` behind a guard: `init()` checks `navigator.gpu` *and* try/catches `attachNiiVue()`, so every WebGPU-unavailable path (no adapter, device-creation failure, blocklisted GPU) shows a friendly message instead of an unhandled rejection.
-- **brainchop** (vendored `@niivue/brainchop`, a WebGPU wasm module in [src/brainchop/](src/brainchop/) + [public/brainchop/](public/brainchop/)) — the deep-learning parcellation. See "Segmentation".
+- **NiiVue** (`@niivue/niivue`) — renders volumes. Constructed eagerly, but `attachTo('gl1')` is deferred to `init()`, which try/catches `attachNiiVue()` (no `navigator.gpu` guard — NiiVue falls back to WebGL2, so a WebGPU-less browser still renders). Only when *both* renderers fail does it show a friendly message instead of an unhandled rejection.
+- **brainchop** (`@brainchop/mindgrab`, a wasm module) — the deep-learning parcellation. See "Segmentation".
 - **niimath** (`@niivue/niimath`, BSD build) — the QC metrics (`--qc`) + the air-mask chain, in a WASM worker. See "niimath (the QC + air engine)".
 - **dcm2niix** ([src/dcm2niix/](src/dcm2niix/)) — converts dropped DICOM folders to NIfTI; drop traversal uses `webkitGetAsEntry()` and stamps `_webkitRelativePath` so dcm2niix groups by series.
 
@@ -42,14 +42,15 @@ A failed niimath run can leave the worker heap + MEMFS in an undefined state. Th
 
 Runs [brainchop](https://github.com/neuroneural/brainchop)'s default "Subcortical + GWM" model (id 3, `model16chan18cls` — a 16-channel gridding-free MeshNet, 17 regions: GWM + subcortical) and overlays the labels on the input. Ported from `brainchop-test`.
 
-**One wasm module, vendored as build output.** `@niivue/brainchop` is a C11
-reimplementation of MeshNet compiled to WebAssembly with hand-written WGSL
-kernels ([brainchopC](../brainchopC), `js/`). It replaced ~4.0k lines of vendored
-tfjs engine (`inference-logic.js`, `tensor-utils.js`, `bwlabels.js`,
+**One wasm module, from npm.** `@brainchop/mindgrab` is a C11 reimplementation of
+MeshNet compiled to WebAssembly with hand-written WGSL kernels
+([brainchopC](../brainchopC), `js/`). It replaced ~4.0k lines of vendored tfjs
+engine (`inference-logic.js`, `tensor-utils.js`, `bwlabels.js`,
 `brainchop-webworker.js`, `brainchop-parameters.js`, `diagnostic-stats.js`; 4.2k with
 `segment.ts` and `reslice.ts`) plus `@tensorflow/tfjs` and
-`@niivue/nv-ext-image-processing`. Weights are compiled into the module, so
-`public/models/` now holds only `colormap.json`.
+`@niivue/nv-ext-image-processing`. Weights are compiled into the module — there
+is no separate weights file to serve, and the label colormap is inlined in
+`main.ts` (`SEG_COLORMAP`, 18 regions).
 
 **It does conform, inference AND back-projection.** `segment()` returns a label
 NIfTI (uint8, `intent_code` 1002) already on the input's own grid, so the whole
@@ -63,29 +64,28 @@ segmentation geometry-identical for `--qc`, which requires that. It is the same
 argument the old code made by building the label volume from `volumes[0].hdr`;
 `computeQc` serializes `volumes[0]` the same way.
 
-**It is VENDORED, not a dependency, and everything it needs is committed.**
-The package is not published yet, and a `file:../brainchopC/js` dependency
-cannot resolve on a CI runner that checks out only this repository — so
-`npm ci && npm run build` would fail. Instead:
+**WebGPU preferred, WebGL2 fallback.** `segment()` picks the backend itself
+(`backend: 'auto'`): WebGPU where it exists, WebGL2 where it does not — so this
+page needs no WebGPU (Linux browsers without it still segment). The package also
+ships a threaded-CPU build, but it needs a cross-origin-isolated page (COOP/COEP)
+that GitHub Pages can't set, so `auto` never reaches it here. `?backend=webgl2`
+forces the fallback for testing; `result.backend` reports which ran, in the
+status bar and console.
 
-- [src/brainchop/](src/brainchop/) — `index.js` (one esbuild bundle) plus the
-  `.d.ts` files. Vite bundles these; `main.ts` imports `./brainchop/index.js`.
-- [public/brainchop/](public/brainchop/) — the emscripten glue and its `.wasm`,
-  served as-is. They are NOT bundled because the glue locates its own `.wasm`
-  through its own `import.meta.url`, so the pair must stay adjacent and
-  unhashed; a bundler would rewrite one and hash the other. `main.ts` points
-  `assetPath` at them. Same class of problem as the niimath/dcm2niix
-  `optimizeDeps.exclude` workaround.
-
-Re-sync with [`npm run syncBrainchop`](scripts/sync-brainchop.mjs) after
-rebuilding the package in `../brainchopC/js` (`BRAINCHOP_JS` overrides the
-path). It is a maintenance tool, deliberately **not** wired into `dev`/`build` —
-those must work from a plain checkout. Only `model16chan18cls` is vendored;
-MindGrab would add 860 KB for a model this app never runs.
+**The wasm is staged, not committed.** The package loads its emscripten glue by a
+computed URL, and each glue file finds its own `.wasm` through its own
+`import.meta.url` — so a bundler can neither rewrite the import nor emit the
+assets, and the pair must stay adjacent and unhashed. `public/` preserves names
+in dev and build alike, so [`scripts/copy-brainchop.mjs`](scripts/copy-brainchop.mjs)
+copies the `16chan18cls` WebGPU + WebGL2 pairs and `worker.js` from `node_modules`
+into `public/brainchop/` (gitignored) before every `dev`/`build`, and `main.ts`
+points `assetPath` there. Only that one model, only its two backend pairs — the
+mindgrab model and the CPU builds stay in `node_modules`. Same class of problem
+as the niimath/dcm2niix `optimizeDeps.exclude` workaround.
 
 **Flow** (`runSegment(file)` in [src/main.ts](src/main.ts)): `nv.loadVolumes([file])`
-(display) → `nv.saveVolume(volumes[0])` → `segment(t1, {model:'16chan18cls'})` →
-`addVolume` → `setColormapLabel(idx, colormap.json)` (rc.9 needs `A`+`I` arrays
+(display) → `nv.saveVolume(volumes[0])` → `segment(t1, {model:'16chan18cls', worker:true})` →
+`addVolume` → `setColormapLabel(idx, SEG_COLORMAP)` (rc.9 needs `A`+`I` arrays
 added; label 0 alpha 0) → QC. The overlay is native-grid labels (verified on the
 default 192×256×201 · 0.9 mm `t1_crop`, genuinely non-256³ so the back-projection
 does real work). The **Opacity** slider (`#ovlSlider`) drives the overlay's
@@ -141,7 +141,7 @@ Served at `https://<org>.github.io/BrowserQC/`. The `/BrowserQC/` subpath is bak
 
 `node cli/qc.mjs --in T1.nii[.gz] --out results.json [--bids sidecar.json]` — headless QC, JSON out. Needs `npm run build` and Chrome.
 
-It **drives the real page in headless Chrome** rather than re-implementing the pipeline in Node, so results are the browser's by construction (verified: 38/38 metrics bit-identical, and deterministic run-to-run). That is still forced, though the reason changed with the engine: segmentation now needs **WebGPU**, which Node has no implementation of — the wasm module's only backend is `webgpu` and it refuses rather than falling back. (The module does still link a CPU engine, but at 141–266 s/volume single-threaded it is validation-only and the JS package declines to invoke it.)
+It **drives the real page in headless Chrome** rather than re-implementing the pipeline in Node, so results are the browser's by construction (verified: 38/38 metrics bit-identical, and deterministic run-to-run). That is still forced, though the reason changed with the engine: segmentation needs a GPU backend — **WebGPU or WebGL2**, both browser-only APIs Node has no implementation of, so the module refuses in Node. Headless Chrome supplies WebGPU via SwiftShader. (The package does ship a threaded-CPU build, but it needs a cross-origin-isolated page and runs an order of magnitude slower — validation-only.)
 
 Two seams: the CLI intercepts the page's request for its bundled default image to inject the input (so the normal auto-run does the work, no CLI special-casing in the app), and `computeQc` publishes `window.browserqcMetrics` at full precision because the panel rounds to 3 s.f.
 

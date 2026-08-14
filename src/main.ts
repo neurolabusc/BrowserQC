@@ -2,7 +2,7 @@
  * BrowserQC — browser-only MRI quality control. No data leaves the machine.
  *
  * Drop a NIfTI (or a DICOM folder → dcm2niix) and it runs automatically: run the
- * brainchop "Subcortical + GWM" parcellation via @niivue/brainchop (which does
+ * brainchop "Subcortical + GWM" parcellation via @brainchop/mindgrab (which does
  * conform, inference and back-projection inside its wasm module), overlay the
  * native-grid labels, then compute niimath MRIQC-style quality metrics into the
  * side panel. Everything runs in WebAssembly + WebGPU locally.
@@ -177,17 +177,22 @@ async function fetchFile(url: string, name: string): Promise<File> {
   return new File([await res.blob()], name)
 }
 
-// --- Segmentation ("Subcortical + GWM", @niivue/brainchop on WebGPU) ---
+// --- Segmentation ("Subcortical + GWM", @brainchop/mindgrab on WebGPU/WebGL2) ---
 // Runs automatically on every loaded image, and is now a single call: the wasm
 // module owns conform → parcellation → back-projection, and hands back a label
 // NIfTI already on the input's own grid. The module is import()ed on first use.
 //
-// The colormap stays a served asset rather than coming from the package: it is
-// 608 bytes and NiiVue wants it in its own ColorMap shape anyway.
-const SEG_COLORMAP = 'models/model16chan18cls/colormap.json'
+// The "Subcortical + GWM" (16chan18cls) label colormap — 18 FreeSurfer-style regions.
+// App config, not shipped by the package; inlined (it's tiny) so there's no served asset.
+const SEG_COLORMAP = {
+  R: [0, 245, 205, 120, 196, 220, 230, 0, 122, 236, 12, 204, 42, 119, 220, 103, 255, 165],
+  G: [0, 245, 62, 18, 58, 248, 148, 118, 186, 13, 48, 182, 204, 159, 216, 255, 165, 42],
+  B: [0, 245, 78, 134, 250, 164, 34, 14, 220, 176, 255, 142, 164, 176, 20, 255, 0, 42],
+  labels: ['Unknown', 'Cerebral-White-Matter', 'Cerebral-Cortex', 'Lateral-Ventricle', 'Inferior-Lateral-Ventricle', 'Cerebellum-White-Matter', 'Cerebellum-Cortex', 'Thalamus', 'Caudate', 'Putamen', 'Pallidum', '3rd-Ventricle', '4th-Ventricle', 'Brain-Stem', 'Hippocampus', 'Amygdala', 'Accumbens-area', 'VentralDC'],
+}
 
-// colormap.json ({R,G,B,labels}) → NiiVue ColorMap. rc.9 also needs I (label value
-// per entry) and A (alpha) — background label 0 transparent, the rest opaque.
+// {R,G,B,labels} → NiiVue ColorMap. rc.9 also needs I (label value per entry) and
+// A (alpha) — background label 0 transparent, the rest opaque.
 function toColorMap(c: { R: number[]; G: number[]; B: number[]; labels?: string[] }): ColorMap {
   const n = c.R.length
   return {
@@ -377,7 +382,7 @@ async function runSegment(file: File): Promise<void> {
     if (isCleanedUp) return
 
     setStatus('Segmenting (Subcortical + GWM)… first run downloads the model')
-    const { segment } = await import('./brainchop/index.js')
+    const { segment } = await import('@brainchop/mindgrab')
     /*
      * `?backend=webgl2` forces the fallback, and without it the fallback is
      * effectively untestable here. brainchop picks WebGPU wherever it exists,
@@ -398,10 +403,10 @@ async function runSegment(file: File): Promise<void> {
     const seg = await withTimeout(
       segment(t1, {
         model: '16chan18cls',
-        // The glue and its .wasm are served from public/brainchop/, committed
-        // there because a bundler cannot carry them: the glue finds its own
-        // .wasm through its own import.meta.url, so the pair must stay adjacent
-        // and unhashed. scripts/sync-brainchop.mjs refreshes both.
+        // Staged into public/brainchop/ by scripts/copy-brainchop.mjs (dev+build):
+        // the glue finds its own .wasm via its own import.meta.url, so the pair
+        // must stay adjacent and unhashed — public/ preserves names, a bundler
+        // would rewrite one and hash the other.
         assetPath: `${import.meta.env.BASE_URL}brainchop/`,
         backend,
         // In a Worker, which is what keeps this page usable while it runs.
@@ -439,10 +444,7 @@ async function runSegment(file: File): Promise<void> {
     if (isCleanedUp) return
     segIndex = nv.volumes.length - 1 // fixed handle: the air overlay is added on top later
 
-    const cmapRes = await fetch(`${import.meta.env.BASE_URL}${SEG_COLORMAP}`)
-    if (!cmapRes.ok) throw new Error(`fetch colormap failed: ${cmapRes.status}`)
-    const cmap = await cmapRes.json()
-    await nv.setColormapLabel(segIndex, toColorMap(cmap))
+    await nv.setColormapLabel(segIndex, toColorMap(SEG_COLORMAP))
     // Scene mutation is done. Apply the latest slider value first — a drag during the
     // locked window updated the control but the handler dropped it, so `addVolume`'s
     // sampled opacity may be stale — then release the lock so subsequent drags land
@@ -533,7 +535,7 @@ async function init(): Promise<void> {
   /*
    * NO navigator.gpu GUARD. The default `@niivue/niivue` build carries BOTH
    * renderers and falls back to WebGL2 when WebGPU is unavailable, and
-   * @niivue/brainchop does the same for the segmentation — so a browser without
+   * @brainchop/mindgrab does the same for the segmentation — so a browser without
    * WebGPU can run this page end to end. An early return on !navigator.gpu
    * refused it before either fallback was ever consulted, which is what made
    * Linux Firefox show a "needs WebGPU" message on a machine that can render
