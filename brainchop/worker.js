@@ -192,6 +192,7 @@ async function gzip(bytes) {
 
 // src/run.ts
 var DEFAULT_TIMEOUT_MS = 12e4;
+var CPU_TIMEOUT_MS = 9e5;
 var MODULE_FILE = {
   webgpu: {
     mindgrab: "./brainchop-mindgrab-gpu.js",
@@ -200,6 +201,12 @@ var MODULE_FILE = {
   webgl2: {
     mindgrab: "./brainchop-mindgrab-gl.js",
     "16chan18cls": "./brainchop-16chan18cls-gl.js"
+  },
+  // No suffix: the CPU modules are the plain `make wasm` output, and they are
+  // the only ones built with -pthread.
+  cpu: {
+    mindgrab: "./brainchop-mindgrab.js",
+    "16chan18cls": "./brainchop-16chan18cls.js"
   }
 };
 var factories = /* @__PURE__ */ new Map();
@@ -239,6 +246,7 @@ async function run(request) {
   const exited = new Promise((resolve) => {
     settle = resolve;
   });
+  let timer;
   const config = {
     noInitialRun: true,
     // bc_cli_parse takes the program name from argv[0]; without this the module
@@ -250,10 +258,20 @@ async function run(request) {
   };
   if (request.backend === "webgpu") {
     config.preinitializedWebGPUDevice = request.device;
-  } else {
+  } else if (request.backend === "webgl2") {
     config.preinitializedWebGLContext = request.glContext;
   }
-  const module = await factory(config);
+  const limit = request.timeoutMs ?? (request.backend === "cpu" ? CPU_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
+  const module = await Promise.race([
+    factory(config),
+    new Promise((_, reject2) => {
+      timer = setTimeout(() => reject2(new BrainchopError(
+        "inference-failed",
+        `the ${request.model} module did not finish initialising within ${limit} ms`,
+        log
+      )), limit);
+    })
+  ]).finally(() => clearTimeout(timer));
   if (request.backend === "webgl2") {
     if (!module.specialHTMLTargets)
       throw new BrainchopError(
@@ -282,14 +300,12 @@ async function run(request) {
       settle(-1);
     }
   }
-  let timer;
-  const limit = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const code = request.backend === "webgl2" ? await exited : await Promise.race([
     exited,
     new Promise((_, reject2) => {
       timer = setTimeout(() => reject2(new BrainchopError(
         "inference-failed",
-        `the ${request.model} module did not finish within ${limit} ms; the GPU device may have been lost`,
+        `the ${request.model} module did not finish within ${limit} ms; ` + (request.backend === "cpu" ? "this machine may simply be slower than the limit allows" : "the GPU device may have been lost"),
         log
       )), limit);
     })
@@ -434,7 +450,8 @@ async function runInWorker(input, options) {
         "inference-failed",
         `the segmentation worker failed to start or threw: ${event.message ?? "unknown"}`
       ));
-      const limit = options.timeoutMs ?? 12e4;
+      const named = options.backend && options.backend !== "auto" ? options.backend : null;
+      const limit = options.timeoutMs ?? (named && named !== "cpu" ? 12e4 : CPU_TIMEOUT_MS);
       timer = setTimeout(() => reject2(new BrainchopError(
         "inference-failed",
         `the segmentation did not finish within ${limit} ms`
@@ -447,6 +464,17 @@ async function runInWorker(input, options) {
   }
 }
 async function acquire(options) {
+  const named = options.backend && options.backend !== "auto" ? options.backend : null;
+  if (options.device && named && named !== "webgpu")
+    throw new BrainchopError(
+      "unsupported-option",
+      `backend: '${named}' was requested but a GPUDevice was supplied; a device selects the webgpu backend. Drop the device, or drop the backend.`
+    );
+  if (options.glContext && named && named !== "webgl2")
+    throw new BrainchopError(
+      "unsupported-option",
+      `backend: '${named}' was requested but a WebGL2RenderingContext was supplied; a context selects the webgl2 backend. Drop the glContext, or drop the backend.`
+    );
   if (options.device)
     return { backend: "webgpu", device: options.device, ownsContext: false };
   if (options.glContext)
@@ -456,18 +484,35 @@ async function acquire(options) {
     return { backend: "webgpu", device: await acquireDevice(), ownsContext: false };
   if (want === "webgl2")
     return { backend: "webgl2", glContext: acquireGlContext(), ownsContext: true };
+  if (want === "cpu") {
+    const cpu2 = checkCpuSupport();
+    if (!cpu2.supported)
+      throw new BrainchopError("no-webgpu", `the cpu backend cannot run here: ${cpu2.reasons.join("; ")}`);
+    return { backend: "cpu", ownsContext: false };
+  }
   const gpu = await checkSupport();
   if (gpu.supported)
     return { backend: "webgpu", device: await acquireDevice(), ownsContext: false };
   const gl = checkWebgl2Support();
   if (gl.supported)
     return { backend: "webgl2", glContext: acquireGlContext(), ownsContext: true };
+  const cpu = checkCpuSupport();
+  if (cpu.supported) return { backend: "cpu", ownsContext: false };
   throw new BrainchopError(
     "no-webgpu",
-    `neither backend can run here.
+    `no backend can run here.
   WebGPU: ${gpu.reasons.join("; ")}
-  WebGL2: ${gl.reasons.join("; ")}`
+  WebGL2: ${gl.reasons.join("; ")}
+  CPU:    ${cpu.reasons.join("; ")}`
   );
+}
+function checkCpuSupport() {
+  const reasons = [];
+  if (typeof SharedArrayBuffer === "undefined")
+    reasons.push("this environment has no SharedArrayBuffer");
+  else if (globalThis.crossOriginIsolated !== true)
+    reasons.push("this page is not cross-origin isolated; serve it with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp");
+  return { supported: reasons.length === 0, reasons };
 }
 async function segment(input, options) {
   const raw = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
